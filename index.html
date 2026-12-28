@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Oscillon: Earn while waiting</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Urbanist:wght@400;500;600;700&display=swap">
+<style>
+:root{--bg:#0f0e0c;--panel:#191714;--line:#322e28;--ink:#f5f0e8;--dim:#aaa195;--accent:#ff9644;--good:#74cf9a;--bad:#f28b7d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Urbanist,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:600px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;margin-bottom:28px}
+.sample{margin-left:auto;font-size:13px;border:1px solid var(--line);border-radius:6px;padding:2px 8px;color:var(--dim)}
+h1{font:400 42px/1.1 "Instrument Serif",Georgia,serif;margin:0 0 8px;text-wrap:balance}
+p{margin:0}.dim{color:var(--dim)}.small{font-size:14px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;margin-top:16px}
+.row{display:flex;justify-content:space-between;gap:16px;align-items:baseline}
+.row+.row{margin-top:8px}.row>:last-child{text-align:right}
+.pill{font-size:13px;color:var(--accent);border:1px solid;border-radius:6px;padding:1px 8px;white-space:nowrap}
+.pill.on{color:var(--good)}
+.seg{display:flex;gap:6px;flex-wrap:wrap;margin:20px 0 0}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:9px;padding:7px 12px;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+button:hover{border-color:var(--dim)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cta{width:100%;background:var(--accent);border-color:var(--accent);color:#1d1005;font-weight:700;font-size:18px;padding:14px;margin-top:20px}
+.cta:hover{background:#ffa963}.cta:disabled{background:var(--line);border-color:var(--line);color:var(--dim);cursor:not-allowed}
+.big{font-size:44px;font-weight:600;line-height:1.1;color:var(--good);margin:4px 0}
+.track{position:relative;height:6px;border-radius:3px;background:var(--line);margin:52px 0 32px}
+.band{position:absolute;height:100%;background:var(--accent);border-radius:3px}
+.now{position:absolute;top:-7px;width:2px;height:20px;background:var(--ink)}
+.track span{position:absolute;font-size:13px;white-space:nowrap;transform:translateX(-50%)}
+hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+input[type=range]{width:100%;accent-color:var(--accent);margin:14px 0}
+input[type=number]{width:76px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:3px 7px;text-align:right}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.two>button{padding:12px}
+footer{margin-top:20px}
+textarea{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin:8px 0 16px;resize:vertical}
+ol{margin:16px 0 0;padding-left:20px}ol li{margin-top:4px}
+summary{cursor:pointer;margin-top:24px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <svg width="30" height="17" viewBox="0 0 26 15" fill="none" aria-hidden="true"><path d="M1.43 13.43C1.43 -2.57 24.1 -2.57 24.43 13.43" stroke="#FF9644" stroke-width="2.86" stroke-linecap="round"/><circle cx="13.26" cy="10.83" r="2.35" fill="#FF9644"/></svg>
+  Oscillon <span class="sample">Prototype, sample position</span>
+</header>
+<div id="app"><p class="dim">Loading option prices…</p></div>
+<footer class="dim small" id="source"></footer>
+</main>
+<script src="snapshot.js"></script>
+<script src="model.js"></script>
+<script src="agent-tools.js"></script>
+<script>
+const M = window.Model, app = document.getElementById("app");
+const usd = (n, d = 0) => (n < 0 ? "-$" : "$") + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const date = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+const st = { view: "offer", side: "above", feeApr: 30, expiry: null,
+  goal: "I'm fine buying ETH back a bit lower. I may need the money in two weeks.", maxDays: 14, maxLoss: 2, run: null };
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+let mkt;
+
+async function load() {
+  try {
+    const get = async (path) => {
+      const r = await fetch("https://www.deribit.com/api/v2/public/" + path, { signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error(r.status);
+      return (await r.json()).result;
+    };
+    const [rows, index] = await Promise.all([
+      get("get_book_summary_by_currency?currency=ETH&kind=option"), get("get_index_price?index_name=eth_usd")]);
+    mkt = { spot: index.index_price, quotes: M.parseQuotes(rows), now: Date.now(), live: true };
+    if (!M.expiries(mkt.quotes, mkt.now).length) throw new Error("no usable quotes");
+  } catch (e) {
+    const s = window.SNAPSHOT; // priced as of the time it was saved
+    mkt = { spot: s.spot, quotes: M.parseQuotes(s.rows), now: s.takenAt, live: false };
+  }
+  document.getElementById("source").textContent =
+    (mkt.live ? "Live ETH price and option bids from Deribit, loaded " : "Offline: saved Deribit prices from ") +
+    new Date(mkt.now).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) +
+    ". The position is a sample and no transactions are sent. Onchain premiums may differ.";
+  const es = M.expiries(mkt.quotes, mkt.now);
+  st.expiry = es.reduce((x, y) => Math.abs(y - mkt.now - 7 * M.DAY) < Math.abs(x - mkt.now - 7 * M.DAY) ? y : x);
+  render();
+}
+
+const holding = (p) => p.side === "above" ? usd(p.usdc) + " USDC" : p.eth + " ETH";
+
+function positionCard(p, active) {
+  const lo = Math.min(p.a, mkt.spot) * 0.95, hi = Math.max(p.b, mkt.spot) * 1.05, x = (v) => (v - lo) / (hi - lo) * 100;
+  return `<section>
+    <div class="row"><strong>ETH / USDC</strong><span class="pill ${active ? "on" : ""}">${active ? "Earning premium" : "Out of range, earning $0"}</span></div>
+    <div class="track" role="img" aria-label="Range ${usd(p.a)} to ${usd(p.b)}, ETH now ${usd(mkt.spot)}">
+      <div class="band" style="left:${x(p.a)}%;width:${x(p.b) - x(p.a)}%"></div>
+      <div class="now" style="left:${x(mkt.spot)}%"></div>
+      <span style="left:${x(mkt.spot)}%;top:-32px">ETH now ${usd(mkt.spot)}</span>
+      <span class="dim" style="left:${x((p.a + p.b) / 2)}%;top:14px">Your range ${usd(p.a)} to ${usd(p.b)}</span>
+    </div>
+    <div class="row"><span class="dim">${active ? "Backing the option" : "Sitting idle"}</span><strong>${holding(p)}</strong></div>
+  </section>`;
+}
+
+const promise = (o) => o.put
+  ? `If ETH is below ${usd(o.q.strike)} on ${date(o.q.expiry)}, you buy ${o.qty.toFixed(2)} ETH at ${usd(o.q.strike)}. If not, you keep your USDC.`
+  : `If ETH is above ${usd(o.q.strike)} on ${date(o.q.expiry)}, you sell ${o.qty.toFixed(2)} ETH at ${usd(o.q.strike)}. If not, you keep your ETH.`;
+
+function offerView() {
+  const p = M.samplePosition(st.side, mkt.spot);
+  const o = M.makeOffer(p, mkt.quotes, st.expiry, mkt.spot, st.feeApr / 100, mkt.now);
+  st.p = p; st.o = o;
+  const es = M.expiries(mkt.quotes, mkt.now).slice(0, 4);
+  app.innerHTML = `<h1>Your liquidity is idle. Get paid while it waits.</h1>
+  <div class="seg" role="group" aria-label="Sample position">
+    <button data-side="above" aria-pressed="${st.side === "above"}">ETH rose above range</button>
+    <button data-side="below" aria-pressed="${st.side === "below"}">ETH fell below range</button></div>
+  ${positionCard(p)}
+  ${agentCard()}
+  <details ${st.manual ? "open" : ""}><summary>Choose an offer yourself</summary><section>
+    <div class="seg" style="margin:0 0 18px" role="group" aria-label="Option end date">${es.map((e) =>
+      `<button data-exp="${e}" aria-pressed="${e === st.expiry}">Until ${date(e)}</button>`).join("")}</div>
+    ${o ? `<p class="dim">You collect now</p><p class="big">${usd(o.net, 2)}</p>
+    <p>${(o.net / o.value * 100).toFixed(1)}% for ${Math.round(o.days)} days. ${promise(o)}</p><hr>
+    <div class="row"><span class="dim">Premium from buyer</span><span>${usd(o.gross, 2)}</span></div>
+    <div class="row"><span class="dim">Oscillon fee (10%)</span><span>-${usd(o.cut, 2)}</span></div>
+    <div class="row"><label class="dim" for="apr">Pool fee rate while in range</label><span><input id="apr" type="number" min="0" max="2000" value="${st.feeApr}"> % a year</span></div>
+    <div class="row"><span class="dim">Fees you'd likely miss<br><span class="small">Price expected in range ${Math.round(o.share * 100)}% of the time</span></span><span>${usd(o.missed, 2)}</span></div>
+    <button class="cta" id="go" ${o.worthIt ? "" : "disabled"}>${o.worthIt ? "Earn while waiting" : "Not worth it: the premium is below missed fees"}</button>
+    <p class="dim small" style="margin-top:12px">${o.put ? "Your USDC is" : "Your ETH is"} locked until ${date(o.q.expiry)}. ${o.put ? "If ETH crashes, you can lose more than the premium." : "If ETH falls, your ETH loses value. If it jumps, you miss gains above " + usd(o.q.strike) + "."}</p>`
+    : `<p>No buyer near your range for this date. Try another.</p>`}
+  </section></details>`;
+  app.querySelector("details").ontoggle = (e) => { st.manual = e.target.open; };
+}
+
+function agentCard() {
+  const r = st.run, pick = r?.proposal, o = pick?.offer;
+  return `<section>
+    <label for="goal"><strong>Tell your agent what you want</strong></label>
+    <textarea id="goal" rows="2" maxlength="500">${esc(st.goal)}</textarea>
+    <div class="row"><label class="dim" for="maxDays">Never lock funds longer than</label><span><input id="maxDays" type="number" min="1" max="35" value="${st.maxDays}"> days</span></div>
+    <div class="row"><label class="dim" for="maxLoss">Never risk falling behind waiting by more than</label><span style="white-space:nowrap"><input id="maxLoss" type="number" min="0" max="50" step="0.5" value="${st.maxLoss}"> %</span></div>
+    <button class="cta" id="ask" ${r?.busy ? "disabled" : ""}>${r?.busy ? "Agent is working…" : r ? "Ask again" : "Ask the agent"}</button>
+    <div role="status">${r ? `<ol class="dim small">${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
+    ${r?.note ? `<p class="small" style="margin-top:12px;color:var(--accent)">${esc(r.note)}</p>` : ""}
+    ${pick ? `<hr><p class="dim">${r.ai ? "Claude recommends" : "Rules recommend"}</p>
+      <p class="big">${o ? "Collect " + usd(o.net, 2) : "Keep waiting"}</p>
+      ${o ? `<p>${promise(o)}</p>` : ""}<p class="dim" style="margin-top:8px">${esc(pick.reason)}</p>
+      ${o ? `<button class="cta" id="approve">Approve</button><p class="dim small" style="margin-top:12px">Nothing happens until you approve.</p>` : ""}` : ""}</div>
+  </section>`;
+}
+
+async function askAgent() {
+  const run = st.run = { busy: true, ai: false, steps: [], proposal: null };
+  const task = { side: st.side, goal: st.goal, maxDays: st.maxDays, maxLoss: st.maxLoss, feeApr: st.feeApr / 100, mkt };
+  const show = () => { if (st.run === run && st.view === "offer") render(); };
+  show();
+  try {
+    if (!location.protocol.startsWith("http")) throw new Error("the agent server is not running");
+    const res = await fetch("api/agent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(task) });
+    if (!res.ok) throw new Error("the agent server is not running");
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let buf = "";;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const l of lines) {
+        const m = JSON.parse(l);
+        if (m.step) run.steps.push(m.step);
+        if (m.error) throw new Error(m.error);
+        if (m.proposal) { run.proposal = m.proposal; run.ai = true; }
+      }
+      show();
+    }
+    if (!run.proposal) throw new Error("it stopped without a recommendation");
+  } catch (e) { // never present the fallback as AI
+    Object.assign(run, { ai: false, steps: [], note: `AI is off (${e.message}). These are fixed rules, and they don't read your message.` });
+    run.proposal = AgentTools.runRules(task, (x) => run.steps.push(x));
+  }
+  run.busy = false; show();
+}
+
+function activeView() {
+  const { p, o } = st;
+  st.end ??= Math.round(mkt.spot);
+  app.innerHTML = `<h1>You collected ${usd(o.net, 2)}.</h1><p class="dim">${promise(o)}</p>
+  ${positionCard(p, true)}
+  <section><div class="row"><strong>What if ETH ends at</strong><strong id="px"></strong></div>
+    <input type="range" id="end" aria-label="ETH price when the option ends" min="${Math.round(mkt.spot * 0.5)}" max="${Math.round(mkt.spot * 1.5)}" value="${st.end}">
+    <div class="row"><span>With Earn while waiting</span><strong id="earn"></strong></div>
+    <div class="row"><span class="dim">Leaving the position idle</span><span id="wait"></span></div>
+    <div class="row"><span>Difference</span><strong id="diff"></strong></div>
+    <p class="dim small" style="margin-top:12px">Total value on ${date(o.q.expiry)}. The idle figure leaves out about ${usd(o.missed)} of pool fees you might earn if the price returns.</p>
+    <button class="cta" id="skip">Skip to ${date(o.q.expiry)} (demo)</button></section>`;
+  const upd = () => {
+    st.end = +document.getElementById("end").value;
+    const r = M.settle(p, o, st.end), d = r.earn - r.wait, set = (id, v) => document.getElementById(id).textContent = v;
+    set("px", usd(st.end)); set("earn", usd(r.earn)); set("wait", usd(r.wait)); set("diff", (d >= 0 ? "+" : "") + usd(d));
+    document.getElementById("diff").style.color = d >= 0 ? "var(--good)" : "var(--bad)";
+  };
+  document.getElementById("end").oninput = upd; upd();
+}
+
+function doneView() {
+  const { p, o, end } = st, r = M.settle(p, o, end), k = usd(o.q.strike), eth = o.qty.toFixed(2) + " ETH";
+  const now = o.put ? (r.used ? eth : usd(p.usdc) + " USDC") : (r.used ? usd(o.qty * o.q.strike) + " USDC" : eth);
+  app.innerHTML = `<h1>${r.used ? (o.put ? `You bought ${eth} at ${k}.` : `You sold ${eth} at ${k}.`) : "The option expired unused."}</h1>
+  <p class="dim">ETH ended at ${usd(end)}. The premium is yours either way.</p>
+  <section><div class="row"><span class="dim">You hold</span><strong>${now}</strong></div>
+    <div class="row"><span class="dim">Premium collected</span><strong style="color:var(--good)">${usd(o.net, 2)}</strong></div>
+    <div class="row"><span class="dim">Total value</span><strong>${usd(r.earn)}</strong></div><hr>
+    <p style="margin-bottom:12px">What next?</p>
+    <div class="two"><button data-next="Demo ends here. In the product, your funds would go back into the ETH / USDC pool.">Return to pool</button>
+    <button data-next="Demo ends here. In the product, you'd see a new offer priced that day.">Sell another</button></div>
+    <p id="next" role="status" class="small" style="margin-top:12px"></p>
+    <button id="restart">Restart demo</button></section>`;
+}
+
+function render() { ({ offer: offerView, active: activeView, done: doneView })[st.view](); }
+app.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.next) { document.getElementById("next").textContent = b.dataset.next; return; }
+  if (b.id === "ask") { askAgent(); return; }
+  if (b.id === "approve") { st.o = st.run.proposal.offer; st.view = "active"; }
+  if (b.dataset.side) { st.side = b.dataset.side; st.run = null; }
+  if (b.dataset.exp) st.expiry = +b.dataset.exp;
+  if (b.id === "go") st.view = "active";
+  if (b.id === "skip") st.view = "done";
+  if (b.id === "restart") { st.view = "offer"; st.end = null; st.run = null; }
+  render();
+  if (["go", "approve", "skip", "restart"].includes(b.id)) scrollTo(0, 0);
+});
+app.addEventListener("change", (e) => {
+  if (e.target.id === "apr") { st.feeApr = Math.min(2000, Math.max(0, +e.target.value || 0)); render(); }
+});
+app.addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.id === "goal") st.goal = t.value;
+  if (t.id === "maxDays" || t.id === "maxLoss") st[t.id] = Math.max(0, +t.value || 0);
+});
+load();
+</script>
+</body>
+</html>

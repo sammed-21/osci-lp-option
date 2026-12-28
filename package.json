@@ -1,0 +1,1 @@
+{"name":"oscillon-earn-while-waiting","private":true,"scripts":{"start":"node server.mjs"},"dependencies":{"@anthropic-ai/sdk":"^1.25.0"}}
